@@ -1,0 +1,690 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Manzini Academy Trailer</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      height: 100%;
+      overflow: hidden;
+      background: #050811;
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    }
+    #stage {
+      position: fixed;
+      inset: 0;
+      background: #050811;
+      overflow: hidden;
+    }
+    #stageCanvas {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+    #skipBtn {
+      position: absolute;
+      top: 20px;
+      right: 20px;
+      z-index: 30;
+      padding: 8px 16px;
+      border-radius: 999px;
+      background: rgba(15, 23, 42, 0.85);
+      color: #cbd5e1;
+      font-size: 12px;
+      font-weight: 700;
+      border: 1px solid rgba(51, 65, 85, 0.8);
+      cursor: pointer;
+      backdrop-filter: blur(12px);
+    }
+    #skipBtn:hover { background: #1e293b; color: #fff; }
+    #replayBtn {
+      position: absolute;
+      bottom: 24px;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 30;
+      padding: 10px 22px;
+      border-radius: 999px;
+      background: linear-gradient(135deg, #10b981, #059669);
+      color: #fff;
+      font-size: 13px;
+      font-weight: 800;
+      letter-spacing: 0.05em;
+      text-transform: uppercase;
+      border: 2px solid #a7f3d0;
+      cursor: pointer;
+      box-shadow: 0 10px 25px rgba(16, 185, 129, 0.4);
+      display: none;
+    }
+    #replayBtn.show { display: block; }
+  </style>
+</head>
+<body>
+  <div id="stage">
+    <canvas id="stageCanvas"></canvas>
+    <button id="skipBtn" type="button">Skip Intro &rarr;</button>
+    <button id="replayBtn" type="button">Replay &rarr;</button>
+  </div>
+
+  <script>
+    /* =====================================================================
+       Manzini Academy intro sequence, dust throughout.
+       Phases:
+         1. Atomic core with orbiting particles
+         2. Bright explosion from the atom core
+         3. Lethabo Manzini (dust -> solid -> dissolve)
+         4. Sharlotte Magongoa (dust -> solid -> dissolve)
+         5. Two AI tutors (Lotty and Zini)
+         6. Welcome to the Manzini Academy
+         7. Coming Soon + contact info
+       ===================================================================== */
+
+    const canvas = document.getElementById("stageCanvas");
+    const ctx = canvas.getContext("2d");
+    const replayBtn = document.getElementById("replayBtn");
+    const skipBtn = document.getElementById("skipBtn");
+
+    let W, H, cx, cy;
+    let startTime = null;
+    let animFrame = null;
+    let finished = false;
+
+    const PHASES = {
+      atom:       { start: 0.00, end: 0.13 },
+      explosion:  { start: 0.13, end: 0.20 },
+      founder:    { start: 0.20, end: 0.33 },
+      sharlotte:  { start: 0.33, end: 0.46 },
+      tutors:     { start: 0.46, end: 0.62 },
+      welcome:    { start: 0.62, end: 0.74 },
+      coming:     { start: 0.74, end: 1.00 }
+    };
+    const TOTAL_DURATION = 26000;
+
+    function resize() {
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      W = Math.max(320, window.innerWidth || 800);
+      H = Math.max(240, window.innerHeight || 600);
+      canvas.width = W * dpr;
+      canvas.height = H * dpr;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      cx = W / 2;
+      cy = H / 2;
+    }
+
+    function easeOut(t) { return 1 - Math.pow(1 - t, 3); }
+    function clamp01(v) { return Math.max(0, Math.min(1, v)); }
+    function rand(min, max) { return min + Math.random() * (max - min); }
+
+    function sampleText(text, fontSize, weight = 900) {
+      const off = document.createElement("canvas");
+      off.width = W;
+      off.height = H;
+      const octx = off.getContext("2d");
+      octx.font = `${weight} ${fontSize}px -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif`;
+      octx.textAlign = "center";
+      octx.textBaseline = "middle";
+      octx.fillStyle = "#fff";
+      octx.fillText(text, cx, cy);
+      const img = octx.getImageData(0, 0, W, H).data;
+      const targets = [];
+      const step = W < 640 ? 4 : 5;
+      for (let y = 0; y < H; y += step) {
+        for (let x = 0; x < W; x += step) {
+          if (img[(y * W + x) * 4 + 3] > 140) targets.push({ x, y });
+        }
+      }
+      return targets;
+    }
+
+    let particles = [];
+
+    function initParticles(count) {
+      particles = [];
+      const NUM = count || Math.max(700, Math.min(1400, Math.floor(W * H / 800)));
+      for (let i = 0; i < NUM; i++) {
+        const angle = (i / NUM) * Math.PI * 2;
+        const ring = i % 3;
+        particles.push({
+          x: cx + Math.cos(angle) * 40,
+          y: cy + Math.sin(angle) * 40,
+          vx: rand(-3, 3),
+          vy: rand(-3, 3),
+          angle,
+          ring,
+          size: rand(1.1, 2.6),
+          explodeVx: 0,
+          explodeVy: 0,
+          exploded: false,
+          dissolveVx: 0,
+          dissolveVy: 0
+        });
+      }
+    }
+
+    function assignExplosionVectors() {
+      particles.forEach(p => {
+        const angle = Math.atan2(p.y - cy, p.x - cx) + rand(-0.4, 0.4);
+        const speed = rand(8, 38);
+        p.explodeVx = Math.cos(angle) * speed;
+        p.explodeVy = Math.sin(angle) * speed;
+        p.exploded = false;
+      });
+    }
+
+    function phaseColor(phase, idx) {
+      if (phase === "atom") return idx % 2 === 0 ? "#38bdf8" : "#fbbf24";
+      if (phase === "explosion") return idx % 3 === 0 ? "#ffffff" : idx % 3 === 1 ? "#fde047" : "#fbbf24";
+      if (phase === "founder") return idx % 4 === 0 ? "#34d399" : "#f8fafc";
+      if (phase === "sharlotte") return idx % 4 === 0 ? "#a78bfa" : "#f8fafc";
+      if (phase === "tutors") return idx % 2 === 0 ? "#10b981" : "#f59e0b";
+      return idx % 3 === 0 ? "#34d399" : idx % 3 === 1 ? "#fbbf24" : "#38bdf8";
+    }
+
+    function drawSchoolBackground(alpha) {
+      ctx.save();
+      ctx.globalAlpha = alpha;
+
+      const sky = ctx.createLinearGradient(0, 0, 0, H * 0.65);
+      sky.addColorStop(0, "rgba(15, 42, 82, 0.95)");
+      sky.addColorStop(0.5, "rgba(30, 74, 122, 0.85)");
+      sky.addColorStop(1, "rgba(245, 164, 74, 0.55)");
+      ctx.fillStyle = sky;
+      ctx.fillRect(0, 0, W, H * 0.65);
+
+      const sun = ctx.createRadialGradient(cx, H * 0.42, 5, cx, H * 0.42, W * 0.28);
+      sun.addColorStop(0, "rgba(255, 217, 138, 0.95)");
+      sun.addColorStop(0.4, "rgba(255, 140, 66, 0.6)");
+      sun.addColorStop(1, "rgba(255, 140, 66, 0)");
+      ctx.fillStyle = sun;
+      ctx.fillRect(0, 0, W, H * 0.65);
+
+      const ground = ctx.createLinearGradient(0, H * 0.65, 0, H);
+      ground.addColorStop(0, "rgba(34, 60, 40, 0.95)");
+      ground.addColorStop(1, "rgba(14, 28, 18, 0.98)");
+      ctx.fillStyle = ground;
+      ctx.fillRect(0, H * 0.65, W, H * 0.35);
+
+      const bw = W * 0.42;
+      const bh = H * 0.20;
+      const bx = cx - bw / 2;
+      const by = H * 0.65 - bh;
+      ctx.fillStyle = "rgba(18, 34, 58, 0.95)";
+      ctx.fillRect(bx, by, bw, bh);
+
+      ctx.beginPath();
+      ctx.moveTo(bx - 12, by);
+      ctx.lineTo(cx, by - H * 0.08);
+      ctx.lineTo(bx + bw + 12, by);
+      ctx.closePath();
+      ctx.fillStyle = "rgba(15, 28, 48, 0.98)";
+      ctx.fill();
+
+      ctx.fillStyle = "rgba(10, 20, 36, 0.95)";
+      const colCount = 5;
+      const colW = bw / (colCount * 2 + 1);
+      for (let i = 0; i < colCount; i++) {
+        const colX = bx + colW * (i * 2 + 1);
+        ctx.fillRect(colX, by + 6, colW * 0.7, bh - 6);
+      }
+
+      ctx.fillStyle = "rgba(251, 191, 36, 0.55)";
+      for (let i = 0; i < colCount; i++) {
+        const colX = bx + colW * (i * 2 + 1) + colW * 0.15;
+        for (let j = 0; j < 2; j++) {
+          ctx.fillRect(colX, by + 14 + j * bh * 0.35, colW * 0.4, bh * 0.18);
+        }
+      }
+
+      ctx.fillStyle = "rgba(20, 60, 40, 0.9)";
+      for (let side = -1; side <= 1; side += 2) {
+        const tx = cx + side * W * 0.36;
+        const ty = H * 0.68;
+        ctx.beginPath();
+        ctx.arc(tx, ty - H * 0.10, W * 0.045, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.beginPath();
+        ctx.arc(tx - W * 0.025, ty - H * 0.06, W * 0.035, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.beginPath();
+        ctx.arc(tx + W * 0.025, ty - H * 0.05, W * 0.03, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = "rgba(40, 30, 20, 0.9)";
+        ctx.fillRect(tx - 4, ty - H * 0.05, 8, H * 0.05);
+        ctx.fillStyle = "rgba(20, 60, 40, 0.9)";
+      }
+
+      ctx.restore();
+    }
+
+    function drawTutor(x, y, scale, color, label, alpha) {
+      ctx.save();
+      ctx.globalAlpha = alpha;
+
+      const glow = ctx.createRadialGradient(x, y, 2, x, y, scale * 1.4);
+      glow.addColorStop(0, color + "88");
+      glow.addColorStop(1, color + "00");
+      ctx.fillStyle = glow;
+      ctx.beginPath();
+      ctx.arc(x, y, scale * 1.4, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.arc(x, y - scale * 0.5, scale * 0.32, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = "#050811";
+      ctx.beginPath();
+      ctx.arc(x - scale * 0.12, y - scale * 0.5, scale * 0.05, 0, Math.PI * 2);
+      ctx.arc(x + scale * 0.12, y - scale * 0.5, scale * 0.05, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.strokeStyle = "#050811";
+      ctx.lineWidth = scale * 0.03;
+      ctx.beginPath();
+      ctx.arc(x, y - scale * 0.42, scale * 0.14, 0.15 * Math.PI, 0.85 * Math.PI);
+      ctx.stroke();
+
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.roundRect(x - scale * 0.42, y - scale * 0.18, scale * 0.84, scale * 0.85, scale * 0.15);
+      ctx.fill();
+
+      ctx.fillStyle = "#050811";
+      ctx.beginPath();
+      ctx.moveTo(x - scale * 0.18, y - scale * 0.18);
+      ctx.lineTo(x, y - scale * 0.02);
+      ctx.lineTo(x + scale * 0.18, y - scale * 0.18);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.fillStyle = "#f8fafc";
+      ctx.font = `800 ${Math.max(12, scale * 0.28)}px -apple-system, BlinkMacSystemFont, sans-serif`;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "top";
+      ctx.fillText(label, x, y + scale * 0.72);
+
+      ctx.restore();
+    }
+
+    function drawExplosion(localP, elapsed) {
+      let intensity;
+      if (localP < 0.2) intensity = localP / 0.2;
+      else intensity = Math.pow((1 - localP) / 0.8, 2);
+
+      const radius = Math.min(W, H) * (0.20 + localP * 0.55);
+
+      ctx.save();
+      ctx.globalCompositeOperation = "source-over";
+
+      const flash = ctx.createRadialGradient(cx, cy, radius * 0.05, cx, cy, radius);
+      flash.addColorStop(0, `rgba(255, 255, 255, ${intensity})`);
+      flash.addColorStop(0.25, `rgba(253, 224, 71, ${intensity * 0.9})`);
+      flash.addColorStop(0.55, `rgba(251, 146, 60, ${intensity * 0.55})`);
+      flash.addColorStop(1, "rgba(251, 146, 60, 0)");
+      ctx.fillStyle = flash;
+      ctx.beginPath();
+      ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+      ctx.fill();
+
+      const core = ctx.createRadialGradient(cx, cy, 0.5, cx, cy, radius * 0.28);
+      core.addColorStop(0, `rgba(255, 255, 255, ${intensity})`);
+      core.addColorStop(0.4, `rgba(255, 245, 200, ${intensity * 0.85})`);
+      core.addColorStop(1, "rgba(255, 200, 100, 0)");
+      ctx.fillStyle = core;
+      ctx.beginPath();
+      ctx.arc(cx, cy, radius * 0.28, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.globalCompositeOperation = "lighter";
+      const rayCount = 16;
+      for (let i = 0; i < rayCount; i++) {
+        const angle = (i / rayCount) * Math.PI * 2;
+        const rayLen = radius * (0.7 + Math.sin(elapsed * 0.006 + i * 1.7) * 0.2);
+        const x1 = cx + Math.cos(angle) * radius * 0.12;
+        const y1 = cy + Math.sin(angle) * radius * 0.12;
+        const x2 = cx + Math.cos(angle) * rayLen;
+        const y2 = cy + Math.sin(angle) * rayLen;
+
+        ctx.strokeStyle = `rgba(255, 245, 200, ${intensity * 0.7})`;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(x1, y1);
+        ctx.lineTo(x2, y2);
+        ctx.stroke();
+      }
+      ctx.restore();
+
+      particles.forEach((p, idx) => {
+        if (!p.exploded) {
+          p.exploded = true;
+          assignExplosionVectors();
+        }
+        p.x += p.explodeVx;
+        p.y += p.explodeVy;
+        p.explodeVx *= 0.94;
+        p.explodeVy *= 0.94;
+
+        const alpha = clamp01(1 - localP * 1.4);
+        ctx.globalAlpha = alpha;
+        ctx.fillStyle = phaseColor("explosion", idx);
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.size * (1.3 - localP * 0.6), 0, Math.PI * 2);
+        ctx.fill();
+      });
+      ctx.globalAlpha = 1;
+    }
+
+    function drawNamePhase(localP, name, caption, captionRGB, accentColor) {
+      // localP 0..1 covers the whole name phase (about 3.5 seconds).
+      // 0.00 - 0.55: dust particles fly into the name (assemble) ~1.9s
+      // 0.55 - 0.85: name solidifies (solid text fades in) ~1.0s
+      // 0.85 - 1.00: dissolve (dust disperses, text fades) ~0.5s
+      const assembleP = clamp01(localP / 0.55);
+      const solidP = clamp01((localP - 0.55) / 0.30);
+      const dissolveP = clamp01((localP - 0.85) / 0.15);
+
+      const fontSize = Math.max(34, Math.min(84, Math.floor(W * 0.085)));
+      const targets = sampleText(name, fontSize);
+
+      const dustAlpha = (1 - solidP) * (1 - dissolveP * 0.4);
+      particles.forEach((p, idx) => {
+        const t = targets[idx % targets.length] || { x: cx, y: cy };
+        if (dissolveP > 0) {
+          if (p.dissolveVx === 0 && p.dissolveVy === 0) {
+            const ang = rand(0, Math.PI * 2);
+            const spd = rand(3, 10);
+            p.dissolveVx = Math.cos(ang) * spd;
+            p.dissolveVy = Math.sin(ang) * spd;
+          }
+          p.x += p.dissolveVx;
+          p.y += p.dissolveVy;
+          p.dissolveVx *= 0.92;
+          p.dissolveVy *= 0.92;
+        } else {
+          const pull = 0.10 + assembleP * 0.12;
+          p.x += (t.x - p.x) * pull;
+          p.y += (t.y - p.y) * pull;
+        }
+
+        ctx.globalAlpha = dustAlpha * 0.9;
+        ctx.fillStyle = phaseColor(accentColor, idx);
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.size * 0.95, 0, Math.PI * 2);
+        ctx.fill();
+      });
+      ctx.globalAlpha = 1;
+
+      const solidAlpha = solidP * (1 - dissolveP);
+      if (solidAlpha > 0.01) {
+        ctx.save();
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.shadowColor = phaseColor(accentColor, 0);
+        ctx.shadowBlur = 24;
+        ctx.fillStyle = `rgba(248, 250, 252, ${solidAlpha})`;
+        ctx.font = `900 ${fontSize}px -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif`;
+        ctx.fillText(name, cx, cy - fontSize * 0.10);
+        ctx.restore();
+      }
+
+      const captionAlpha = clamp01((localP - 0.58) / 0.18) * (1 - dissolveP);
+      if (captionAlpha > 0.01) {
+        ctx.save();
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillStyle = `rgba(${captionRGB}, ${captionAlpha})`;
+        ctx.font = `800 ${Math.max(13, fontSize * 0.22)}px -apple-system, BlinkMacSystemFont, sans-serif`;
+        ctx.fillText(caption, cx, cy + fontSize * 0.75);
+        ctx.restore();
+      }
+    }
+
+    function render(now) {
+      if (finished) return;
+      const elapsed = now - startTime;
+      const progress = Math.min(1, elapsed / TOTAL_DURATION);
+
+      let currentPhase = "atom";
+      for (const [name, span] of Object.entries(PHASES)) {
+        if (progress >= span.start && progress < span.end) {
+          currentPhase = name;
+          break;
+        }
+      }
+
+      const span = PHASES[currentPhase];
+      const localP = clamp01((progress - span.start) / (span.end - span.start));
+
+      if (currentPhase === "explosion") {
+        ctx.fillStyle = "rgba(5, 8, 17, 0.55)";
+        ctx.fillRect(0, 0, W, H);
+      } else {
+        ctx.fillStyle = "rgba(5, 8, 17, 0.20)";
+        ctx.fillRect(0, 0, W, H);
+      }
+
+      /* ---------- PHASE 1: ATOM ---------- */
+      if (currentPhase === "atom") {
+        const radiusX = Math.min(W * 0.22, 155);
+        const radiusY = radiusX * 0.34;
+
+        const grad = ctx.createRadialGradient(cx, cy, 2, cx, cy, 34);
+        grad.addColorStop(0, "rgba(251, 191, 36, 0.95)");
+        grad.addColorStop(0.5, "rgba(56, 189, 248, 0.45)");
+        grad.addColorStop(1, "rgba(5, 8, 17, 0)");
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.arc(cx, cy, 34, 0, Math.PI * 2);
+        ctx.fill();
+
+        particles.forEach((p, idx) => {
+          const rot = (p.ring * Math.PI) / 3;
+          const a = p.angle + elapsed * 0.0045;
+          const ox = Math.cos(a) * radiusX;
+          const oy = Math.sin(a) * radiusY;
+          const tx = cx + ox * Math.cos(rot) - oy * Math.sin(rot);
+          const ty = cy + ox * Math.sin(rot) + oy * Math.cos(rot);
+          p.x += (tx - p.x) * 0.16;
+          p.y += (ty - p.y) * 0.16;
+          ctx.fillStyle = phaseColor("atom", idx);
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
+          ctx.fill();
+        });
+      }
+
+      /* ---------- PHASE 2: FAST EXPLOSION ---------- */
+      else if (currentPhase === "explosion") {
+        drawExplosion(localP, elapsed);
+      }
+
+      /* ---------- PHASE 3: LETHABO MANZINI ---------- */
+      else if (currentPhase === "founder") {
+        drawNamePhase(localP, "LETHABO MANZINI", "FOUNDER", "52, 211, 153", "founder");
+      }
+
+      /* ---------- PHASE 4: SHARLOTTE MAGONGOA ---------- */
+      else if (currentPhase === "sharlotte") {
+        drawNamePhase(localP, "SHARLOTTE MAGONGOA", "CO-FOUNDER", "167, 139, 250", "sharlotte");
+      }
+
+      /* ---------- PHASE 5: TWO AI TUTORS ---------- */
+      else if (currentPhase === "tutors") {
+        const scale = Math.min(W, H) * 0.11;
+        const leftX = cx - W * 0.18;
+        const rightX = cx + W * 0.18;
+        const figY = cy - scale * 0.2;
+
+        particles.forEach((p, idx) => {
+          p.x += p.vx * 0.4;
+          p.y += p.vy * 0.4;
+          ctx.fillStyle = phaseColor("tutors", idx);
+          ctx.globalAlpha = 0.35;
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, p.size * 0.6, 0, Math.PI * 2);
+          ctx.fill();
+        });
+        ctx.globalAlpha = 1;
+
+        const appear = easeOut(clamp01(localP * 2));
+        drawTutor(leftX, figY, scale, "#10b981", "LOTTY", appear);
+        drawTutor(rightX, figY, scale, "#f59e0b", "ZINI", appear);
+
+        ctx.fillStyle = `rgba(248, 250, 252, ${clamp01(localP * 2 - 0.5)})`;
+        ctx.font = `700 14px -apple-system, BlinkMacSystemFont, sans-serif`;
+        ctx.textAlign = "center";
+        ctx.fillText("Two AI Tutors. One Academy.", cx, H - 80);
+      }
+
+      /* ---------- PHASE 6: WELCOME ---------- */
+      else if (currentPhase === "welcome") {
+        const bgAlpha = easeOut(clamp01(localP * 2));
+        drawSchoolBackground(bgAlpha);
+
+        particles.forEach((p, idx) => {
+          p.x += p.vx * 1.6;
+          p.y += p.vy * 1.6 - 1.0;
+          ctx.fillStyle = phaseColor("welcome", idx);
+          ctx.globalAlpha = 0.5;
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, p.size * 0.9, 0, Math.PI * 2);
+          ctx.fill();
+        });
+        ctx.globalAlpha = 1;
+
+        const textAlpha = clamp01(localP * 2 - 0.3);
+        const fontSize = Math.max(26, Math.min(64, Math.floor(W * 0.055)));
+        ctx.fillStyle = `rgba(248, 250, 252, ${textAlpha})`;
+        ctx.font = `900 ${fontSize}px -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif`;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText("WELCOME TO THE", cx, cy - fontSize * 0.4);
+        ctx.fillStyle = `rgba(251, 191, 36, ${textAlpha})`;
+        ctx.fillText("MANZINI ACADEMY", cx, cy + fontSize * 0.5);
+
+        ctx.fillStyle = `rgba(248, 250, 252, ${clamp01(localP * 2 - 0.6)})`;
+        ctx.font = `700 ${Math.max(12, fontSize * 0.28)}px -apple-system, BlinkMacSystemFont, sans-serif`;
+        ctx.fillText("Learning that thinks under pressure", cx, cy + fontSize * 1.4);
+      }
+
+      /* ---------- PHASE 7: COMING SOON + CONTACT ---------- */
+      else if (currentPhase === "coming") {
+        drawSchoolBackground(1);
+
+        ctx.fillStyle = `rgba(5, 8, 17, ${clamp01(localP * 2) * 0.75})`;
+        ctx.fillRect(0, 0, W, H);
+
+        const fade1 = clamp01(localP * 3);
+        const fade2 = clamp01(localP * 3 - 0.5);
+        const fade3 = clamp01(localP * 3 - 1.0);
+
+        const bigFont = Math.max(34, Math.min(72, Math.floor(W * 0.085)));
+        ctx.fillStyle = `rgba(251, 191, 36, ${fade1})`;
+        ctx.font = `900 ${bigFont}px -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif`;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText("COMING SOON", cx, cy - bigFont * 1.2);
+
+        const subFont = Math.max(13, Math.min(18, Math.floor(W * 0.02)));
+        ctx.fillStyle = `rgba(248, 250, 252, ${fade2})`;
+        ctx.font = `700 ${subFont}px -apple-system, BlinkMacSystemFont, sans-serif`;
+        ctx.fillText("Manzini Academy · Grades 10 to 12 · Powered by Lotty & Zini", cx, cy - bigFont * 0.5);
+
+        if (fade2 > 0) {
+          ctx.strokeStyle = `rgba(251, 191, 36, ${fade2 * 0.5})`;
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.moveTo(cx - Math.min(260, W * 0.4), cy - bigFont * 0.1);
+          ctx.lineTo(cx + Math.min(260, W * 0.4), cy - bigFont * 0.1);
+          ctx.stroke();
+        }
+
+        const lineH = subFont * 1.8;
+        const blockTop = cy + bigFont * 0.2;
+
+        ctx.fillStyle = `rgba(52, 211, 153, ${fade3})`;
+        ctx.font = `800 ${subFont}px -apple-system, BlinkMacSystemFont, sans-serif`;
+        ctx.fillText("FOR COLLABORATION · NEWSLETTER · ADVICE", cx, blockTop);
+
+        ctx.fillStyle = `rgba(248, 250, 252, ${fade3})`;
+        ctx.font = `600 ${subFont}px -apple-system, BlinkMacSystemFont, sans-serif`;
+        ctx.fillText("Call or WhatsApp: 063 734 5518", cx, blockTop + lineH * 1.2);
+        ctx.fillText("Email: manzinile06@gmail.com", cx, blockTop + lineH * 2.1);
+        ctx.fillText("LinkedIn: Lethabo Manzini", cx, blockTop + lineH * 3.0);
+
+        ctx.fillStyle = `rgba(148, 163, 184, ${fade3 * 0.9})`;
+        ctx.font = `600 ${Math.max(10, subFont * 0.85)}px -apple-system, BlinkMacSystemFont, sans-serif`;
+        ctx.fillText("Built by Lethabo Manzini · ManDATA TECHzini", cx, H - 40);
+      }
+
+      if (progress < 1) {
+        animFrame = requestAnimationFrame(render);
+      } else {
+        finished = true;
+        replayBtn.classList.add("show");
+      }
+    }
+
+    function startIntro() {
+      resize();
+      initParticles();
+      finished = false;
+      replayBtn.classList.remove("show");
+      startTime = performance.now();
+      if (animFrame) cancelAnimationFrame(animFrame);
+      animFrame = requestAnimationFrame(render);
+    }
+
+    function skipIntro() {
+      finished = true;
+      if (animFrame) cancelAnimationFrame(animFrame);
+      ctx.clearRect(0, 0, W, H);
+      drawSchoolBackground(1);
+      ctx.fillStyle = "rgba(5, 8, 17, 0.75)";
+      ctx.fillRect(0, 0, W, H);
+
+      const bigFont = Math.max(34, Math.min(72, Math.floor(W * 0.085)));
+      ctx.fillStyle = "#fbbf24";
+      ctx.font = `900 ${bigFont}px -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif`;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText("COMING SOON", cx, cy - bigFont * 1.2);
+
+      const subFont = Math.max(13, Math.min(18, Math.floor(W * 0.02)));
+      ctx.fillStyle = "#f8fafc";
+      ctx.font = `700 ${subFont}px -apple-system, BlinkMacSystemFont, sans-serif`;
+      ctx.fillText("Manzini Academy · Grades 10 to 12 · Powered by Lotty & Zini", cx, cy - bigFont * 0.5);
+
+      ctx.fillStyle = "#34d399";
+      ctx.font = `800 ${subFont}px -apple-system, BlinkMacSystemFont, sans-serif`;
+      const lineH = subFont * 1.8;
+      const blockTop = cy + bigFont * 0.2;
+      ctx.fillText("FOR COLLABORATION · NEWSLETTER · ADVICE", cx, blockTop);
+
+      ctx.fillStyle = "#f8fafc";
+      ctx.font = `600 ${subFont}px -apple-system, BlinkMacSystemFont, sans-serif`;
+      ctx.fillText("Call or WhatsApp: 063 734 5518", cx, blockTop + lineH * 1.2);
+      ctx.fillText("Email: manzinile06@gmail.com", cx, blockTop + lineH * 2.1);
+      ctx.fillText("LinkedIn: Lethabo Manzini", cx, blockTop + lineH * 3.0);
+
+      replayBtn.classList.add("show");
+    }
+
+    window.addEventListener("resize", () => {
+      resize();
+      if (finished) skipIntro();
+    });
+
+    skipBtn.addEventListener("click", skipIntro);
+    replayBtn.addEventListener("click", startIntro);
+
+    startIntro();
+  </script>
+</body>
+</html>
+MAGONGQA
